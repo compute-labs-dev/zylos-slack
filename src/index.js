@@ -136,6 +136,9 @@ async function main() {
   // ── Event: App Mention (in channels) ──
   app.event('app_mention', async ({ event }) => {
     if (isBotEvent(event) || event.user === getBotUserId()) return;
+    // Slack also fires app_mention for replies in a thread where the bot was
+    // mentioned before. Without a new explicit mention the message event owns it.
+    if (!isBotMentioned(event.text, getBotUserId())) return;
 
     const msgKey = getMessageDedupKey(event);
     await messageDeduplicator.run(msgKey, () => handleGroupMessage(event, true));
@@ -244,7 +247,10 @@ async function handleDM(event) {
   logMessage(event.channel, { from: userName, userId, text: content, ts: event.ts });
 
   // Format for C4
-  const fullContent = `<current-message>\n${threadContext}${content}\n</current-message>${fileLine}`;
+  const attachmentBlock = fileLine
+    ? `\n\n<attachments>\nUser attached file(s). Use the Read tool on each absolute path below to view the contents:${fileLine}\n</attachments>`
+    : '';
+  const fullContent = `<current-message>\n${threadContext}${content}\n</current-message>${attachmentBlock}`;
   const c4Message = `[Slack DM] ${userName} said: ${fullContent}`;
 
   await sendToC4({
@@ -340,13 +346,19 @@ async function handleGroupMessage(event, isMention = false) {
   // Log
   logMessage(channelId, { from: userName, userId, text: content, ts: event.ts });
 
-  // Smart mode hint
+  // Response directive: a direct @mention is mandatory to answer; a smart-mode
+  // non-mention is optional — the agent reads it and decides whether it can help.
   let smartHint = '';
-  if (isSmartNoMention) {
-    smartHint = '\n(Smart mode: no @mention. Reply with [SKIP] if not relevant.)';
+  if (isMention) {
+    smartHint = '\n(You were directly @mentioned — you MUST reply. Do not respond with [SKIP].)';
+  } else if (isSmartNoMention) {
+    smartHint = '\n(No @mention. Read the message and decide: reply only if you can genuinely help, otherwise reply with exactly [SKIP].)';
   }
 
-  const fullContent = `<current-message>\n${groupContext}${content}\n</current-message>${fileLine}`;
+  const attachmentBlock = fileLine
+    ? `\n\n<attachments>\nUser attached file(s). Use the Read tool on each absolute path below to view the contents:${fileLine}\n</attachments>`
+    : '';
+  const fullContent = `<current-message>\n${groupContext}${content}\n</current-message>${attachmentBlock}`;
   const c4Message = `[Slack GROUP:${groupName}] ${userName} said: ${fullContent}${smartHint}`;
 
   await sendToC4({
