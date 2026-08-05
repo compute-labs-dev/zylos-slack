@@ -560,23 +560,25 @@ describe('index.js wiring (source checks)', () => {
   const src = fs.readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
 
   test('every inbound call goes through createC4MessageSender; index.js never spawns c4-receive', () => {
-    assert.match(src, /import \{\n  c4ReceiveSupportsOption, createC4MessageSender, createRejectHandler,\n\} from '\.\/lib\/c4-delivery\.js';/);
+    assert.match(src, /import \{ createC4MessageSender, createRejectHandler \} from '\.\/lib\/c4-delivery\.js';/);
     assert.equal(src.match(/createC4MessageSender\(/g).length, 1);
     assert.ok(!/\bexecFile\b/.test(src));
     assert.ok(!src.includes('c4-receive.js'), 'path comes from getC4ReceivePath() ($ZYLOS_DIR aware)');
-    assert.equal(src.match(/await sendToC4\(\{/g).length, 2, 'DM and group handlers');
+    assert.equal(src.match(/await sendToC4\(\{/g).length, 1, 'only sendToAgent hands messages to C4');
+    assert.equal(src.match(/await sendToAgent\('slack', endpoint, c4Message, eventKey, \{/g).length, 2, 'DM and group handlers');
   });
 
   test('reject handler clears the hourglass and posts the notice into the thread', () => {
     assert.match(src, /onRejected: createRejectHandler\(\{\n\s+clearTypingIndicator: clearFailedTypingIndicator,\n\s+postNotice: sendRejectNotice,\n\s+\}\),/);
     // The group handler passes isMention (app_mention, or isBotMentioned on the text).
-    const group = src.slice(src.indexOf('async function handleGroupMessage('));
-    assert.match(group, /hasTypingIndicator: isMention \|\| !isSmartNoMention,\n    isMention,\n    messageType: ENDPOINT_TYPE\.GROUP,/);
+    const group = src.slice(src.indexOf('async function handleGroupMessage('), src.indexOf('// ── C4 Integration'));
+    assert.match(group, /hasTypingIndicator: isMention \|\| !isSmartNoMention, isMention,/);
     assert.match(src, /handleGroupMessage\(event, isBotMentioned\(event\.text, getBotUserId\(\)\)\)/);
     assert.match(src, /handleGroupMessage\(event, true\)/);
     const notice = src.slice(src.indexOf('async function sendRejectNotice('));
     assert.match(notice.slice(0, notice.indexOf('\n}\n')),
       /sendText\(record\.channel, notice, \{ thread_ts: record\.threadTs \|\| record\.ts \}\)/);
-    assert.equal(src.match(/ts: event\.ts,\n    threadTs: event\.thread_ts,\n    hasTypingIndicator/g).length, 2);
+    assert.match(src, /channel, msg: ts, thread: threadTs, type: messageType \} = parseEndpoint\(endpoint\);/);
+    assert.match(src, /channel, ts, threadTs, hasTypingIndicator, isMention, messageType,\n/);
   });
 });

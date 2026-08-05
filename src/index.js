@@ -11,8 +11,10 @@ import { getConfig, watchConfig, stopWatching, saveConfig, DATA_DIR } from './li
 import { initClient, createLookupClient, fetchBotIdentity, getBotUserId } from './lib/client.js';
 import {
   addReaction, removeReaction, downloadFile, getUserName,
-  fetchHistory, fetchThread, sendText,
+  fetchThread as readThread, sendLongMessage, sendText,
 } from './lib/message.js';
+import { claimEvent, pruneEvents } from './lib/dedup-store.js';
+import { ReceiverQueue, receiverSettingsFromEnv, runReceiver } from './lib/receiver.js';
 import {
   getMessageDedupKey, isBotMentioned, resolveUserMentions, shouldHandleGroupMessage,
   isBotEvent, shouldIgnoreMessageEvent,
@@ -20,15 +22,10 @@ import {
 import {
   CONNECTION_MODE, DM_POLICY, ENDPOINT_TYPE, GROUP_MODE, SLACK_CHANNEL_TYPE,
 } from './lib/constants.js';
-import {
-  c4ReceiveSupportsOption, createC4MessageSender, createRejectHandler,
-} from './lib/c4-delivery.js';
-import { buildEndpoint } from './lib/endpoint.js';
+import { createC4MessageSender, createRejectHandler } from './lib/c4-delivery.js';
+import { buildEndpoint, parseEndpoint } from './lib/endpoint.js';
 import { recordChatType, recordUserDm } from './lib/session-group.js';
-import {
-  buildChannelThreadContext, buildGroupContext,
-  THREAD_CONTEXT_DEADLINE_MS, THREAD_CONTEXT_REQUEST_TIMEOUT_MS,
-} from './lib/thread-context.js';
+import { THREAD_CONTEXT_DEADLINE_MS, THREAD_CONTEXT_REQUEST_TIMEOUT_MS } from './lib/thread-context.js';
 import { withTimeout } from './lib/timeout.js';
 import { MessageDeduplicator } from './lib/dedup.js';
 import { describeMessageFiles, getMediaLimits } from './lib/files.js';
@@ -48,6 +45,7 @@ const LOGS_DIR = path.join(DATA_DIR, 'logs');
 const MEDIA_DIR = path.join(DATA_DIR, 'media');
 const TYPING_DIR = path.join(DATA_DIR, 'typing');
 const REVIEW_FINDING_ACTION_DIR = path.join(DATA_DIR, 'review-finding-actions');
+const RECEIVER_DEDUP_DIR = path.join(DATA_DIR, 'receiver-dedup');
 const REVIEW_FINDING_WORKFLOW_BIN = resolveReviewFindingWorkflowBin();
 const REVIEW_FINDING_WORKFLOW_COMMAND = process.env.REVIEW_FINDING_WORKFLOW_COMMAND
   || 'computelabs-agent-workflow';
@@ -60,6 +58,8 @@ const chatHistories = new Map();
 
 let config = null;
 let app = null;
+let receiverSettings = null;
+let receiverQueue = null;
 
 // ── Startup ──
 
@@ -67,6 +67,13 @@ console.log('[slack] Starting...');
 console.log('[slack] Data directory:', DATA_DIR);
 
 config = getConfig();
+
+try {
+  receiverSettings = receiverSettingsFromEnv();
+} catch (error) {
+  console.error(`[slack] Invalid receiver configuration: ${error.message}`);
+  process.exit(1);
+}
 
 if (!config.enabled) {
   console.log('[slack] Component disabled, exiting.');
@@ -95,6 +102,16 @@ const contextClient = createLookupClient(botToken, { timeoutMs: THREAD_CONTEXT_R
 
 // Ensure directories exist
 [LOGS_DIR, MEDIA_DIR, TYPING_DIR, REVIEW_FINDING_ACTION_DIR].forEach(dir => fs.mkdirSync(dir, { recursive: true }));
+if (receiverSettings) {
+  fs.mkdirSync(RECEIVER_DEDUP_DIR, { recursive: true, mode: 0o700 });
+  fs.chmodSync(RECEIVER_DEDUP_DIR, 0o700);
+  pruneEvents(RECEIVER_DEDUP_DIR);
+  receiverQueue = new ReceiverQueue(
+    payload => runReceiver(receiverSettings, payload),
+    { maxQueue: receiverSettings.maxQueue },
+  );
+  console.log(`[slack] External receiver enabled: ${receiverSettings.command}`);
+}
 
 // c4-receive is resolved from $ZYLOS_DIR (default $HOME/zylos) on every call;
 // --session-group is passed only when the installed Core declares it.
@@ -178,6 +195,11 @@ async function main() {
   // owned by their active handler and are released immediately on failure.
   setInterval(() => messageDeduplicator.cleanup(), 60_000);
 
+  if (receiverSettings) {
+    const pruneTimer = setInterval(() => pruneEvents(RECEIVER_DEDUP_DIR), 60 * 60 * 1000);
+    pruneTimer.unref?.();
+  }
+
   // Typing indicator check (every 2s)
   setInterval(checkTypingDone, 2000);
 }
@@ -256,6 +278,20 @@ function describeFiles(files) {
   });
 }
 
+// ── Thread Context ──
+
+// Read a thread. `bounded` is for optional context read before delivery: the
+// lookup client (no retries, short timeout) and an overall deadline that also
+// covers the participants' names, which getUserName caches for the caller.
+async function fetchThread(channel, threadTs, limit, { bounded = false, ...options } = {}) {
+  if (!bounded) return readThread(channel, threadTs, limit, options);
+  return withTimeout((async () => {
+    const replies = await readThread(channel, threadTs, limit, { ...options, client: contextClient });
+    await Promise.all([...new Set(replies.map(r => r.user).filter(Boolean))].map(id => getUserName(id)));
+    return replies;
+  })(), THREAD_CONTEXT_DEADLINE_MS, 'thread context');
+}
+
 // ── DM Handler ──
 
 async function handleDM(event) {
@@ -299,16 +335,16 @@ async function handleDM(event) {
   let threadContext = '';
   if (event.thread_ts && event.thread_ts !== event.ts) {
     try {
-      threadContext = await withTimeout((async () => {
-        const replies = await fetchThread(event.channel, event.thread_ts, 5, contextClient);
-        const lines = [];
-        for (const r of replies) {
-          if (r.ts === event.ts) continue;
-          const rName = r.user ? await getUserName(r.user) : 'bot';
-          lines.push(`${rName}: ${r.text || '(media)'}`);
-        }
-        return lines.length > 0 ? `<thread-context>\n${lines.join('\n')}\n</thread-context>\n\n` : '';
-      })(), THREAD_CONTEXT_DEADLINE_MS, 'thread context');
+      const replies = await fetchThread(event.channel, event.thread_ts, 5, { bounded: true });
+      const lines = [];
+      for (const r of replies) {
+        if (r.ts === event.ts) continue;
+        const rName = r.user ? await getUserName(r.user) : 'bot';
+        lines.push(`${rName}: ${r.text || '(media)'}`);
+      }
+      if (lines.length > 0) {
+        threadContext = `<thread-context>\n${lines.join('\n')}\n</thread-context>\n\n`;
+      }
     } catch (err) {
       console.warn('[slack] Failed to fetch thread context:', err.message);
     }
@@ -331,18 +367,8 @@ async function handleDM(event) {
   const fullContent = `<current-message>\n${threadContext}${content}\n</current-message>${attachmentBlock}`;
   const c4Message = `[Slack DM] ${userName} said: ${fullContent}`;
 
-  await sendToC4({
-    msgId: getMessageDedupKey(event),
-    source: 'slack',
-    endpoint,
-    content: c4Message,
-    channel: event.channel,
-    ts: event.ts,
-    threadTs: event.thread_ts,
-    hasTypingIndicator: true,
-    messageType: ENDPOINT_TYPE.DIRECT_MESSAGE,
-    senderName: userName,
-  });
+  const eventKey = event.client_msg_id || `${event.channel}-${event.ts}`;
+  await sendToAgent('slack', endpoint, c4Message, eventKey, { hasTypingIndicator: true });
 }
 
 // ── Group Message Handler ──
@@ -391,26 +417,32 @@ async function handleGroupMessage(event, isMention = false) {
   const maxHistory = (groupConfig?.historyLimit || config.message.context_messages) * 2;
   if (history.length > maxHistory) history.splice(0, history.length - maxHistory);
 
-  // Build group context. On a multi-session Core a message inside a thread is
-  // its own session group (group-<channel>:topic-<thread_ts>), so it gets the
-  // thread root and recent replies from Slack (bounded; the in-memory history
-  // is the fallback). An older Core gets the in-memory history as in 0.1.3.
+  // Build group context. A message inside a thread gets the thread root and
+  // recent replies from Slack on every Core, single- or multi-session (a thread
+  // is its own session group there); the in-memory history is the fallback.
   const contextLimit = groupConfig?.historyLimit || config.message.context_messages;
-  const groupContext = await buildGroupContext({
-    event,
-    history,
-    limit: contextLimit,
-    supportsSessionGroup: c4ReceiveSupportsOption('--session-group'),
-    fetchThreadContext: () => buildChannelThreadContext({
-      client: contextClient,
-      channel: event.channel,
-      threadTs: event.thread_ts,
-      currentTs: event.ts,
-      limit: contextLimit,
-      getUserName,
-      onError: err => console.warn('[slack] Failed to fetch channel thread context:', err.message),
-    }),
-  });
+  let contextMsgs = history.slice(-contextLimit - 1, -1); // exclude current
+  if (event.thread_ts) {
+    try {
+      const replies = await fetchThread(event.channel, event.thread_ts, contextLimit + 1, {
+        includeParent: true, bounded: true,
+      });
+      const resolved = [];
+      for (const reply of replies) {
+        if (reply.ts === event.ts) continue;
+        const from = reply.user ? await getUserName(reply.user) : 'bot';
+        resolved.push({ from, text: reply.text || '(media)', ts: reply.ts });
+      }
+      contextMsgs = resolved.slice(-contextLimit);
+    } catch (error) {
+      console.warn(`[slack] Failed to fetch group thread context: ${error.message}`);
+    }
+  }
+  let groupContext = '';
+  if (contextMsgs.length > 0) {
+    const lines = contextMsgs.map(m => `${m.from}: ${m.text}`);
+    groupContext = `<group-context>\n${lines.join('\n')}\n</group-context>\n\n`;
+  }
 
   // Typing indicator (only for mentions or smart with mention)
   if (isMention || !isSmartNoMention) {
@@ -439,19 +471,73 @@ async function handleGroupMessage(event, isMention = false) {
   const fullContent = `<current-message>\n${groupContext}${content}\n</current-message>${attachmentBlock}`;
   const c4Message = `[Slack GROUP:${groupName}] ${userName} said: ${fullContent}${smartHint}`;
 
-  await sendToC4({
-    msgId: getMessageDedupKey(event),
-    source: 'slack',
-    endpoint,
-    content: c4Message,
-    channel: event.channel,
-    ts: event.ts,
-    threadTs: event.thread_ts,
-    hasTypingIndicator: isMention || !isSmartNoMention,
-    isMention,
-    messageType: ENDPOINT_TYPE.GROUP,
-    senderName: userName,
+  const eventKey = event.client_msg_id || `${event.channel}-${event.ts}`;
+  await sendToAgent('slack', endpoint, c4Message, eventKey, {
+    hasTypingIndicator: isMention || !isSmartNoMention, isMention,
   });
+}
+
+// ── C4 Integration ──
+
+function endpointTarget(endpoint) {
+  const { channel, msg, thread } = parseEndpoint(endpoint);
+  return { channel, messageTs: msg, threadTs: thread || msg };
+}
+
+function completeTyping(endpoint) {
+  const { channel, messageTs } = endpointTarget(endpoint);
+  if (!channel || !messageTs) return;
+  removeReaction(channel, messageTs, 'hourglass_flowing_sand').catch(() => {});
+  typingTrackers.delete(`${channel}-${messageTs}`);
+}
+
+// Hand one formatted message to C4, or to the external receiver when one is
+// configured. `isMention` decides whether a rejection is told to the user.
+async function sendToAgent(source, endpoint, content, eventKey, { hasTypingIndicator = false, isMention = false } = {}) {
+  if (!receiverSettings) {
+    const { channel, msg: ts, thread: threadTs, type: messageType } = parseEndpoint(endpoint);
+    await sendToC4({
+      msgId: `${channel}-${ts}`, source, endpoint, content,
+      channel, ts, threadTs, hasTypingIndicator, isMention, messageType,
+    });
+    return;
+  }
+
+  let claimed = false;
+  try {
+    claimed = claimEvent(RECEIVER_DEDUP_DIR, eventKey);
+  } catch (error) {
+    console.error(`[slack] Receiver dedup failed: ${error.message}`);
+    completeTyping(endpoint);
+    return;
+  }
+  if (!claimed) {
+    console.log(`[slack] Receiver duplicate ignored: ${eventKey}`);
+    completeTyping(endpoint);
+    return;
+  }
+
+  // Not awaited: a run may take minutes and must not hold the Slack event.
+  receiverQueue.enqueue({ source, endpoint, content })
+    .then(async output => {
+      if (!output || output === '[SKIP]') return;
+      const target = endpointTarget(endpoint);
+      await sendLongMessage(target.channel, output, {
+        thread_ts: target.threadTs,
+        useMarkdown: config.message?.useMarkdown ?? true,
+      });
+    })
+    .catch(error => {
+      console.error(`[slack] Receiver failed: ${error.message}`);
+      if (receiverSettings.failureMention) {
+        const target = endpointTarget(endpoint);
+        const notice = `<@${receiverSettings.failureMention}> Automated read-only triage failed (${error.message}). Please handle this message manually.`;
+        sendText(target.channel, notice, { thread_ts: target.threadTs }).catch(sendError => {
+          console.error(`[slack] Receiver failure notice failed: ${sendError.message}`);
+        });
+      }
+    })
+    .finally(() => completeTyping(endpoint));
 }
 
 /**
@@ -511,6 +597,7 @@ function checkTypingDone() {
 // ── Helpers ──
 
 function logMessage(channelId, entry) {
+  if (process.env.SLACK_MESSAGE_LOGGING === 'disabled') return;
   const logFile = path.join(LOGS_DIR, `${channelId}.log`);
   const line = JSON.stringify({ ...entry, time: new Date().toISOString() });
   fs.appendFileSync(logFile, line + '\n');

@@ -199,18 +199,17 @@ test('createLookupClient: no retries, rate-limited calls fail at once, request t
 
 // ── index.js wiring (source checks; index.js starts the service on import) ──
 
-test('index.js: context fetches use the bounded lookup client, gated on --session-group for channel threads', () => {
+test('index.js: DM and channel thread context use the bounded lookup client on every Core', () => {
   const src = fs.readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
   assert.match(src, /const contextClient = createLookupClient\(botToken, \{ timeoutMs: THREAD_CONTEXT_REQUEST_TIMEOUT_MS \}\);/);
   assert.ok(!/getClient/.test(src), 'index.js must not fetch context on the main (unbounded) client');
 
   const dm = src.slice(src.indexOf('async function handleDM('), src.indexOf('async function handleGroupMessage('));
-  assert.match(dm, /await withTimeout\(\(async \(\) => \{\n\s+const replies = await fetchThread\(event\.channel, event\.thread_ts, 5, contextClient\);/);
-  assert.match(dm, /\}\)\(\), THREAD_CONTEXT_DEADLINE_MS, 'thread context'\);/);
-
-  const group = src.slice(src.indexOf('async function handleGroupMessage('));
-  assert.match(group, /const groupContext = await buildGroupContext\(\{/);
-  assert.match(group, /supportsSessionGroup: c4ReceiveSupportsOption\('--session-group'\),/);
-  assert.match(group, /fetchThreadContext: \(\) => buildChannelThreadContext\(\{\n\s+client: contextClient,/);
-  assert.ok(!/history\.slice\(/.test(group), 'group context is built only by buildGroupContext');
+  const group = src.slice(src.indexOf('async function handleGroupMessage('), src.indexOf('// ── C4 Integration'));
+  for (const handler of [dm, group]) {
+    assert.match(handler, /await fetchThread\(event\.channel, event\.thread_ts, [^)]*bounded: true/);
+  }
+  const helper = src.slice(src.indexOf('async function fetchThread('), src.indexOf('// ── DM Handler'));
+  assert.match(helper, /return withTimeout\(\(async \(\) => \{\n\s+const replies = await readThread\([^)]*client: contextClient \}\);/);
+  assert.match(helper, /\}\)\(\), THREAD_CONTEXT_DEADLINE_MS, 'thread context'\);/);
 });

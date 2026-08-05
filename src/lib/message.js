@@ -204,15 +204,21 @@ export async function fetchHistory(channel, limit = 10, latest) {
 
 /**
  * Fetch thread replies.
- * @param {object} [client] - WebClient to use (default: the main client)
+ * @param {object} [opts]
+ * @param {boolean} [opts.includeParent] - keep the parent as the first item
+ * @param {object} [opts.client] - WebClient to use (default: the main client)
  */
-export async function fetchThread(channel, threadTs, limit = 10, client = getClient()) {
+export async function fetchThread(channel, threadTs, limit = 10, {
+  includeParent = false,
+  client = getClient(),
+} = {}) {
   const res = await client.conversations.replies({
     channel,
     ts: threadTs,
     limit,
   });
-  return (res.messages || []).slice(1); // exclude parent
+  const messages = res.messages || [];
+  return includeParent ? messages : messages.slice(1);
 }
 
 /**
