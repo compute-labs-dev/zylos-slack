@@ -304,36 +304,48 @@ async function handleDM(event) {
   // proactive send maps to its session group without an API call.
   recordChatType(event.channel, ENDPOINT_TYPE.DIRECT_MESSAGE);
   recordUserDm(userId, event.channel);
-  const userName = await getUserName(userId);
-
-  // Owner auto-binding
-  if (!config.owner.bound) {
-    config.owner = { bound: true, user_id: userId, name: userName };
-    saveConfig(config);
-    console.log(`[slack] Owner bound: ${userName} (${userId})`);
-  }
-
-  const isOwner = userId === config.owner.user_id;
+  const ownerUnbound = !config.owner.bound;
+  const isOwner = ownerUnbound || userId === config.owner.user_id;
 
   // Access check
   if (!isOwner) {
     if (config.dmPolicy === DM_POLICY.OWNER) {
-      console.log(`[slack] DM rejected (owner-only): ${userName}`);
+      console.log(`[slack] DM rejected (owner-only): ${userId}`);
       return;
     }
     if (config.dmPolicy === DM_POLICY.ALLOWLIST && !config.dmAllowFrom.includes(userId)) {
-      console.log(`[slack] DM rejected (not in allowlist): ${userName}`);
+      console.log(`[slack] DM rejected (not in allowlist): ${userId}`);
       return;
     }
+  }
+
+  const text = event.text || '';
+  if (!text.trim() && !(event.files?.length > 0)) return;
+
+  // Acknowledge as soon as the message is accepted. User/profile lookup,
+  // attachment download, and thread hydration are optional context I/O and
+  // must never delay the visible "working" signal.
+  await addReaction(event.channel, event.ts, 'hourglass_flowing_sand');
+  trackTyping(event.channel, event.ts);
+
+  const userName = await getUserName(userId);
+
+  // Owner auto-binding
+  if (ownerUnbound) {
+    config.owner = { bound: true, user_id: userId, name: userName };
+    saveConfig(config);
+    console.log(`[slack] Owner bound: ${userName} (${userId})`);
   }
 
   // Build message content: file labels, then text
   let { content, fileLine } = await describeFiles(event.files);
 
   // Text content
-  const text = event.text || '';
   if (text) content += text;
-  if (!content.trim()) return;
+  if (!content.trim()) {
+    await removeReaction(event.channel, event.ts, 'hourglass_flowing_sand');
+    return;
+  }
 
   // Thread context
   let threadContext = '';
@@ -354,10 +366,6 @@ async function handleDM(event) {
       console.warn('[slack] Failed to fetch thread context:', err.message);
     }
   }
-
-  // Add typing indicator
-  await addReaction(event.channel, event.ts, 'hourglass_flowing_sand');
-  trackTyping(event.channel, event.ts);
 
   // Build endpoint
   const endpoint = buildEndpoint(event.channel, ENDPOINT_TYPE.DIRECT_MESSAGE, event.ts, event.thread_ts);
@@ -394,8 +402,6 @@ async function handleGroupMessage(event, isMention = false) {
     isOwner,
   })) return;
 
-  const userName = await getUserName(userId);
-
   const mode = groupConfig?.mode || config.groupMode || GROUP_MODE.MENTION;
   const groupName = groupConfig?.name || channelId;
 
@@ -405,6 +411,17 @@ async function handleGroupMessage(event, isMention = false) {
   // Smart mode: receive all but flag non-mentions
   const isSmartNoMention = mode === GROUP_MODE.SMART && !isMention;
 
+  if (!event.text?.trim() && !(event.files?.length > 0)) return;
+
+  // Typing indicator (only for messages that require a response). Do this
+  // before user/profile lookup, attachment download, or thread hydration.
+  if (isMention || !isSmartNoMention) {
+    await addReaction(event.channel, event.ts, 'hourglass_flowing_sand');
+    trackTyping(event.channel, event.ts);
+  }
+
+  const userName = await getUserName(userId);
+
   // Build message content: file labels, then text
   let { content, fileLine } = await describeFiles(event.files);
 
@@ -412,7 +429,12 @@ async function handleGroupMessage(event, isMention = false) {
   // prompt instead of deleting every mentioned person (including the bot).
   const text = (await resolveUserMentions(event.text || '', getUserName)).trim();
   if (text) content += text;
-  if (!content.trim() && !fileLine) return;
+  if (!content.trim() && !fileLine) {
+    if (isMention || !isSmartNoMention) {
+      await removeReaction(event.channel, event.ts, 'hourglass_flowing_sand');
+    }
+    return;
+  }
 
   // Record in history
   const historyKey = event.thread_ts || channelId;
@@ -446,12 +468,6 @@ async function handleGroupMessage(event, isMention = false) {
   if (contextMsgs.length > 0) {
     const lines = contextMsgs.map(m => `${m.from}: ${m.text}`);
     groupContext = `<group-context>\n${lines.join('\n')}\n</group-context>\n\n`;
-  }
-
-  // Typing indicator (only for mentions or smart with mention)
-  if (isMention || !isSmartNoMention) {
-    await addReaction(event.channel, event.ts, 'hourglass_flowing_sand');
-    trackTyping(event.channel, event.ts);
   }
 
   // Build endpoint
