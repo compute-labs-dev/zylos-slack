@@ -23,6 +23,7 @@ export const DEFAULT_CONFIG = {
   groupPolicy: GROUP_POLICY.ALLOWLIST,
   groupMode: GROUP_MODE.MENTION,
   groups: {},
+  peerBotUserIds: [],             // ignore messages addressed only to these other bots
 
   message: {
     context_messages: 10,

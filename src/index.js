@@ -9,6 +9,7 @@ dotenv.config({ path: path.join(process.env.HOME, 'zylos/.env') });
 
 import { getConfig, watchConfig, stopWatching, saveConfig, DATA_DIR } from './lib/config.js';
 import { initClient, createLookupClient, fetchBotIdentity, getBotUserId } from './lib/client.js';
+import { classifyGroupMessage } from './lib/group-routing.js';
 import {
   addReaction, removeReaction, downloadFile, getUserName,
   fetchThread as readThread, sendLongMessage, sendText, slackMessageText,
@@ -19,12 +20,9 @@ import {
   ReceiverQueue, receiverDeliveryTarget, receiverSettingsFromEnv, runReceiver,
 } from './lib/receiver.js';
 import {
-  getMessageDedupKey, isBotMentioned, resolveUserMentions, shouldHandleGroupMessage,
-  isBotEvent, shouldIgnoreMessageEvent,
+  getMessageDedupKey, isBotMentioned, isBotEvent, shouldIgnoreMessageEvent,
 } from './lib/mentions.js';
-import {
-  CONNECTION_MODE, DM_POLICY, ENDPOINT_TYPE, GROUP_MODE, SLACK_CHANNEL_TYPE,
-} from './lib/constants.js';
+import { CONNECTION_MODE, DM_POLICY, ENDPOINT_TYPE, SLACK_CHANNEL_TYPE } from './lib/constants.js';
 import { createC4MessageSender, createRejectHandler } from './lib/c4-delivery.js';
 import { buildEndpoint, parseEndpoint } from './lib/endpoint.js';
 import { recordChatType, recordUserDm } from './lib/session-group.js';
@@ -32,7 +30,6 @@ import { THREAD_CONTEXT_DEADLINE_MS, THREAD_CONTEXT_REQUEST_TIMEOUT_MS } from '.
 import { withTimeout } from './lib/timeout.js';
 import { MessageDeduplicator } from './lib/dedup.js';
 import { describeMessageFiles, getMediaLimits } from './lib/files.js';
-import { isGroupAccessAllowed } from './lib/policy.js';
 import {
   REVIEW_FINDING_ACTION_IDS,
   canUseReviewFindingAction,
@@ -181,6 +178,7 @@ async function main() {
       if (channelType === SLACK_CHANNEL_TYPE.DIRECT_MESSAGE) {
         await handleDM(event);
       } else {
+        recordChatType(event.channel, ENDPOINT_TYPE.GROUP);
         await handleGroupMessage(event, isBotMentioned(event.text, getBotUserId()));
       }
     });
@@ -194,7 +192,10 @@ async function main() {
     if (!isBotMentioned(event.text, getBotUserId())) return;
 
     const msgKey = getMessageDedupKey(event);
-    await messageDeduplicator.run(msgKey, () => handleGroupMessage(event, true));
+    await messageDeduplicator.run(msgKey, async () => {
+      recordChatType(event.channel, ENDPOINT_TYPE.GROUP);
+      await handleGroupMessage(event, true);
+    });
   });
 
   // Start the app
@@ -415,29 +416,17 @@ async function handleDM(event) {
 async function handleGroupMessage(event, isMention = false) {
   const channelId = event.channel;
   const userId = event.user;
-  // Channels, private channels and group DMs (mpim) are all groups.
-  recordChatType(channelId, ENDPOINT_TYPE.GROUP);
-  const isOwner = userId === config.owner?.user_id;
+  const route = classifyGroupMessage({ config, event, botUserId: getBotUserId() });
+  if (route === 'ignore') return;
+  isMention = route === 'mention';
   const groupConfig = config.groups?.[channelId];
-
-  // Check group policy
-  if (!isGroupAccessAllowed({
-    groupPolicy: config.groupPolicy,
-    groupConfig,
-    userId,
-    isOwner,
-  })) return;
-
-  const mode = groupConfig?.mode || config.groupMode || GROUP_MODE.MENTION;
   const groupName = groupConfig?.name || channelId;
-
-  // Owner bypass applies to access control, not to the channel's trigger mode.
-  if (!shouldHandleGroupMessage(mode, isMention)) return;
-
   // Smart mode: receive all but flag non-mentions
-  const isSmartNoMention = mode === GROUP_MODE.SMART && !isMention;
+  const isSmartNoMention = route === 'smart';
 
-  if (!event.text?.trim() && !(event.files?.length > 0)) return;
+  // Keep addressing intact so task context identifies the intended recipient.
+  const text = (event.text || '').trim();
+  if (!text && !(event.files?.length > 0)) return;
 
   // Typing indicator (only for messages that require a response). Do this
   // before user/profile lookup, attachment download, or thread hydration.
@@ -449,11 +438,10 @@ async function handleGroupMessage(event, isMention = false) {
   const userName = await getUserName(userId);
 
   // Build message content: file labels, then text
-  let { content, fileLine } = await describeFiles(event.files);
+  let { content, fileLine } = event.files?.length > 0
+    ? await describeFiles(event.files)
+    : { content: '', fileLine: '' };
 
-  // Slack sends mentions as <@USER_ID>. Keep their readable names in the
-  // prompt instead of deleting every mentioned person (including the bot).
-  const text = (await resolveUserMentions(event.text || '', getUserName)).trim();
   if (text) content += text;
   if (!content.trim() && !fileLine) {
     if (isMention || !isSmartNoMention) {
@@ -497,7 +485,7 @@ async function handleGroupMessage(event, isMention = false) {
   }
 
   // Build endpoint
-  const endpoint = buildEndpoint(channelId, ENDPOINT_TYPE.GROUP, event.ts, event.thread_ts);
+  const endpoint = buildEndpoint(channelId, 'group', event.ts, event.thread_ts);
 
   // Log
   logMessage(channelId, { from: userName, userId, text: content, ts: event.ts });

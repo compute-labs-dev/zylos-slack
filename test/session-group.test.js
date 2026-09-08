@@ -346,9 +346,9 @@ test('inbound handlers record the conversation type before any policy check', ()
   assert.ok(dm.indexOf('recordChatType(event.channel, ENDPOINT_TYPE.DIRECT_MESSAGE);') > 0);
   assert.ok(dm.indexOf('recordUserDm(userId, event.channel);') > 0);
   assert.ok(dm.indexOf('recordUserDm(userId, event.channel);') < dm.indexOf('// Access check'));
-  const group = src.slice(src.indexOf('async function handleGroupMessage('));
-  const record = group.indexOf('recordChatType(channelId, ENDPOINT_TYPE.GROUP);');
-  assert.ok(record > 0 && record < group.indexOf('isGroupAccessAllowed('));
+  // Channel admission (classifyGroupMessage) runs inside handleGroupMessage, so
+  // both events that carry a user's channel message record the type before it.
+  assert.equal(src.match(/recordChatType\(event\.channel, ENDPOINT_TYPE\.GROUP\);\n\s+await handleGroupMessage\(event, /g).length, 2);
 });
 
 test('scripts/session-group.js: bare ids from the cache print dm-/group-', () => {
