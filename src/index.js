@@ -423,6 +423,8 @@ async function handleGroupMessage(event, isMention = false) {
   const groupName = groupConfig?.name || channelId;
   // Smart mode: receive all but flag non-mentions
   const isSmartNoMention = route === 'smart';
+  // Observe mode: record non-mentions as context only; never dispatch them.
+  const isObserveOnly = route === 'observe';
 
   // Keep addressing intact so task context identifies the intended recipient.
   const text = (event.text || '').trim();
@@ -430,21 +432,25 @@ async function handleGroupMessage(event, isMention = false) {
 
   // Typing indicator (only for messages that require a response). Do this
   // before user/profile lookup, attachment download, or thread hydration.
-  if (isMention || !isSmartNoMention) {
+  if (isMention) {
     await addReaction(event.channel, event.ts, 'hourglass_flowing_sand');
     trackTyping(event.channel, event.ts);
   }
 
   const userName = await getUserName(userId);
 
-  // Build message content: file labels, then text
-  let { content, fileLine } = event.files?.length > 0
-    ? await describeFiles(event.files)
-    : { content: '', fileLine: '' };
+  // Build message content: file labels, then text. An observed message only
+  // names its files; nothing is downloaded.
+  let content = '';
+  let fileLine = '';
+  if (event.files?.length > 0) {
+    if (isObserveOnly) content = event.files.map(file => `[file: ${file.name || file.title || file.id || 'file'}]\n`).join('');
+    else ({ content, fileLine } = await describeFiles(event.files));
+  }
 
   if (text) content += text;
   if (!content.trim() && !fileLine) {
-    if (isMention || !isSmartNoMention) {
+    if (isMention) {
       await removeReaction(event.channel, event.ts, 'hourglass_flowing_sand');
     }
     return;
@@ -457,6 +463,11 @@ async function handleGroupMessage(event, isMention = false) {
   history.push({ from: userName, text: content.substring(0, 500), ts: event.ts });
   const maxHistory = (groupConfig?.historyLimit || config.message.context_messages) * 2;
   if (history.length > maxHistory) history.splice(0, history.length - maxHistory);
+
+  if (isObserveOnly) {
+    logMessage(channelId, { from: userName, userId, text: content, ts: event.ts });
+    return;
+  }
 
   // Build group context. A message inside a thread gets the thread root and
   // recent replies from Slack on every Core, single- or multi-session (a thread
@@ -510,7 +521,7 @@ async function handleGroupMessage(event, isMention = false) {
 
   const eventKey = event.client_msg_id || `${event.channel}-${event.ts}`;
   await sendToAgent('slack', endpoint, c4Message, eventKey, {
-    hasTypingIndicator: isMention || !isSmartNoMention, isMention,
+    hasTypingIndicator: isMention, isMention,
   });
 }
 

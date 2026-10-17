@@ -16,6 +16,7 @@ import {
   GROUP_MODE_VALUES,
   GROUP_POLICY_VALUES,
 } from './lib/constants.js';
+import { GROUP_MODES } from './lib/group-routing.js';
 
 const choices = values => values.join('|');
 
@@ -38,7 +39,8 @@ Commands:
   remove-dm-allow <user_id>         Remove from DM allowlist
 
   list-groups                       List configured channels
-  add-group <channel_id> <name> [mode]   Add channel (mode: ${choices(GROUP_MODE_VALUES)})
+  add-group <channel_id> <name> [mode]   Add channel (mode: ${choices(GROUP_MODES)})
+  set-group-mode <channel_id> <${choices(GROUP_MODES)}>  Change one channel's trigger mode
   remove-group <channel_id>         Remove channel
   set-group-policy <${choices(GROUP_POLICY_VALUES)}>  Set channel access policy
   set-group-mode <${choices(GROUP_MODE_VALUES)}>      Set default channel trigger mode
@@ -142,11 +144,11 @@ switch (command) {
     const name = args[2];
     const mode = args[3] || config.groupMode || GROUP_MODE.MENTION;
     if (!channelId || !name) {
-      console.error(`Usage: add-group <channel_id> <name> [${choices(GROUP_MODE_VALUES)}]`);
+      console.error(`Usage: add-group <channel_id> <name> [${choices(GROUP_MODES)}]`);
       process.exit(1);
     }
-    if (!GROUP_MODE_VALUES.includes(mode)) {
-      console.error(`Mode must be one of: ${choices(GROUP_MODE_VALUES)}`);
+    if (!GROUP_MODES.includes(mode)) {
+      console.error(`Mode must be one of: ${choices(GROUP_MODES)}`);
       process.exit(1);
     }
     if (!config.groups) config.groups = {};
@@ -176,6 +178,36 @@ switch (command) {
     break;
   }
 
+  // One argument sets the default mode (groupMode), two set one channel's mode.
+  case 'set-group-mode': {
+    if (args.length <= 2) {
+      const mode = args[1];
+      if (!GROUP_MODE_VALUES.includes(mode)) {
+        console.error(`Usage: set-group-mode <${choices(GROUP_MODE_VALUES)}>  (default)`);
+        console.error(`       set-group-mode <channel_id> <${choices(GROUP_MODES)}>`);
+        process.exit(1);
+      }
+      config.groupMode = mode;
+      saveConfig(config);
+      console.log(`Default group mode set to: ${mode}`);
+      break;
+    }
+    const channelId = args[1];
+    const mode = args[2];
+    if (!GROUP_MODES.includes(mode)) {
+      console.error(`Usage: set-group-mode <channel_id> <${choices(GROUP_MODES)}>`);
+      process.exit(1);
+    }
+    if (!config.groups?.[channelId]) {
+      console.error(`Group ${channelId} not found.`);
+      process.exit(1);
+    }
+    config.groups[channelId].mode = mode;
+    saveConfig(config);
+    console.log(`Mode for ${channelId} set to ${mode}.`);
+    break;
+  }
+
   case 'set-group-policy': {
     const policy = args[1];
     if (!GROUP_POLICY_VALUES.includes(policy)) {
@@ -185,18 +217,6 @@ switch (command) {
     config.groupPolicy = policy;
     saveConfig(config);
     console.log(`Group policy set to: ${policy}`);
-    break;
-  }
-
-  case 'set-group-mode': {
-    const mode = args[1];
-    if (!GROUP_MODE_VALUES.includes(mode)) {
-      console.error(`Usage: set-group-mode <${choices(GROUP_MODE_VALUES)}>`);
-      process.exit(1);
-    }
-    config.groupMode = mode;
-    saveConfig(config);
-    console.log(`Default group mode set to: ${mode}`);
     break;
   }
 
