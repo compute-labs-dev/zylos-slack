@@ -112,6 +112,16 @@ function neverStarted(error) {
   return typeof error?.syscall === 'string' && error.syscall.startsWith('spawn');
 }
 
+/**
+ * How the child ended, safe to log: execFile's own error message carries the
+ * whole command line, message text included.
+ * @returns {number|string} exit code, signal name or 'unknown'
+ */
+function exitOf(error) {
+  if (Number.isInteger(error?.code)) return error.code;
+  return /^SIG[A-Z0-9]+$/.test(String(error?.signal)) ? error.signal : 'unknown';
+}
+
 /** Notice shown to the user for each outcome; null = clean up, send nothing. */
 export function noticeForOutcome(outcome) {
   switch (outcome) {
@@ -170,7 +180,7 @@ export function createRejectHandler({ clearTypingIndicator, postNotice }) {
  *   agent will not answer; notice is TRY_LATER / MAYBE_LOST, or null when Core
  *   already stored the message (clean up only, send nothing)
  * @param {object} [opts.logger] - console-like
- * @returns {(record: {msgId?: string, source: string, endpoint: string, content: string}) => Promise<{outcome: string, sessionGroup?: string, response?: object}>}
+ * @returns {(record: {msgId?: string, source: string, endpoint: string, content: string}) => Promise<{outcome: string, sessionGroup?: string, response?: object, exit?: number|string}>}
  */
 export function createC4MessageSender({
   scriptPath,
@@ -198,6 +208,7 @@ export function createC4MessageSender({
     // session group is derived only when the installed Core supports it, and
     // once derived it stays the same for the retry.
     let sessionGroup;
+    let exit; // how the last failed attempt ended (exitOf)
     const attempt = async () => {
       const receivePath = scriptPath || getC4ReceivePath();
       const supportsSessionGroup = c4ReceiveSupportsOption('--session-group', receivePath);
@@ -226,12 +237,18 @@ export function createC4MessageSender({
       } catch (err) {
         logger.error(`[slack] C4 delivery ${label}: ${outcome} handler failed: ${err.message}`);
       }
-      return { outcome, ...(sessionGroup !== undefined && { sessionGroup }), ...(response && { response }) };
+      return {
+        outcome,
+        ...(sessionGroup !== undefined && { sessionGroup }),
+        ...(response && { response }),
+        ...(exit !== undefined && { exit }),
+      };
     };
 
     // Returns an outcome, or null when c4-receive never started.
     const evaluate = ({ error, stdout }, suffix) => {
       const response = parseC4Response(stdout ?? error?.stdout);
+      exit = error ? exitOf(error) : undefined;
       if (!error && response?.ok === true) {
         return { outcome: C4_OUTCOME.SENT, response };
       }
@@ -247,7 +264,7 @@ export function createC4MessageSender({
         return { outcome: kind };
       }
       if (error && neverStarted(error)) return null;
-      const reason = error ? error.message : 'no valid success response';
+      const reason = error ? `exit ${exit}` : 'no valid success response';
       logger.error(`[slack] C4 delivery${suffix} ${label} failed, outcome unknown, not resending ${group}: ${reason}`);
       return { outcome: C4_OUTCOME.UNKNOWN };
     };

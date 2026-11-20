@@ -9,7 +9,7 @@ dotenv.config({ path: path.join(process.env.HOME, 'zylos/.env') });
 
 import { getConfig, watchConfig, stopWatching, saveConfig, DATA_DIR } from './lib/config.js';
 import { initClient, createLookupClient, fetchBotIdentity, getBotUserId } from './lib/client.js';
-import { classifyGroupMessage } from './lib/group-routing.js';
+import { bugReportKey, classifyGroupMessage, isBugReaction, rootHandoffKey } from './lib/group-routing.js';
 import {
   addReaction, removeReaction, downloadFile, getUserName,
   fetchThread as readThread, sendLongMessage, sendText, slackMessageText,
@@ -51,6 +51,9 @@ const MEDIA_DIR = path.join(DATA_DIR, 'media');
 const TYPING_DIR = path.join(DATA_DIR, 'typing');
 const REVIEW_FINDING_ACTION_DIR = path.join(DATA_DIR, 'review-finding-actions');
 const RECEIVER_DEDUP_DIR = path.join(DATA_DIR, 'receiver-dedup');
+// One content-free receipt per top-level message an observe channel handed to
+// the agent (mention or :bug:), kept so a :bug: report starts at most once.
+const HANDOFF_DIR = path.join(DATA_DIR, 'root-handoffs');
 const REVIEW_FINDING_WORKFLOW_BIN = resolveReviewFindingWorkflowBin();
 const REVIEW_FINDING_WORKFLOW_COMMAND = process.env.REVIEW_FINDING_WORKFLOW_COMMAND
   || 'computelabs-agent-workflow';
@@ -197,6 +200,9 @@ async function main() {
       await handleGroupMessage(event, true);
     });
   });
+
+  // ── Event: :bug: reaction (needs the reaction_added event and reactions:read) ──
+  app.event('reaction_added', async ({ event }) => handleBugReaction(event));
 
   // Start the app
   await app.start();
@@ -411,24 +417,68 @@ async function handleDM(event) {
   await sendToAgent('slack', endpoint, c4Message, eventKey, { hasTypingIndicator: true });
 }
 
+// ── Bug Reaction Handler ──
+
+// An internal member's :bug: on a human top-level message in an observe channel
+// hands that message to the agent as a report. It starts at most once per
+// message: a Slack retry, a second person's :bug:, a remove-and-re-add and a
+// root an earlier mention already handed over all meet the same receipt.
+async function handleBugReaction(event) {
+  if (!isBugReaction({ config, event })) return;
+  const { channel, ts } = event.item;
+  let message;
+  try {
+    [message] = await fetchThread(channel, ts, 1, { includeParent: true, maxPages: 1 });
+  } catch (error) {
+    console.warn(`[slack] :bug: message ${ts} could not be read: ${error.message}`);
+    return;
+  }
+  const key = bugReportKey({ config, event, message, botUserId: getBotUserId() });
+  if (!key) return;
+  let claimed;
+  try {
+    claimed = claimEvent(HANDOFF_DIR, key);
+  } catch (error) {
+    console.error(`[slack] :bug: dedup failed: ${error.message}`);
+    return;
+  }
+  if (!claimed) return;
+  console.log(`[slack] :bug: report (ts=${ts})`);
+  await handleGroupMessage({ ...message, channel }, true, { bugReportBy: event.user });
+}
+
 // ── Group Message Handler ──
 
-async function handleGroupMessage(event, isMention = false) {
+async function handleGroupMessage(event, isMention = false, { bugReportBy = null } = {}) {
   const channelId = event.channel;
   const userId = event.user;
   const route = classifyGroupMessage({ config, event, botUserId: getBotUserId() });
   if (route === 'ignore') return;
-  isMention = route === 'mention';
+  // A :bug: report wakes the agent for a message observe mode only recorded;
+  // one that @mentioned the agent has already reached it.
+  if (bugReportBy && route !== 'observe') return;
+  isMention = route === 'mention' || Boolean(bugReportBy);
   const groupConfig = config.groups?.[channelId];
   const groupName = groupConfig?.name || channelId;
   // Smart mode: receive all but flag non-mentions
   const isSmartNoMention = route === 'smart';
   // Observe mode: record non-mentions as context only; never dispatch them.
-  const isObserveOnly = route === 'observe';
+  const isObserveOnly = route === 'observe' && !bugReportBy;
 
   // Keep addressing intact so task context identifies the intended recipient.
   const text = (event.text || '').trim();
   if (!text && !(event.files?.length > 0)) return;
+
+  // A mention of a top-level message in an observe channel writes its handoff
+  // receipt, so a later :bug: on it does not hand it over again. The receipt
+  // never refuses a mention: an explicit mention always reaches the agent.
+  if (route === 'mention' && groupConfig?.mode === 'observe' && (!event.thread_ts || event.thread_ts === event.ts)) {
+    try {
+      claimEvent(HANDOFF_DIR, rootHandoffKey(channelId, event.ts));
+    } catch (error) {
+      console.error(`[slack] handoff receipt failed: ${error.message}`);
+    }
+  }
 
   // Typing indicator (only for messages that require a response). Do this
   // before user/profile lookup, attachment download, or thread hydration.
@@ -504,7 +554,9 @@ async function handleGroupMessage(event, isMention = false) {
   // Response directive: a direct @mention is mandatory to answer; a smart-mode
   // non-mention is optional — the agent reads it and decides whether it can help.
   let smartHint = '';
-  if (isMention) {
+  if (bugReportBy) {
+    smartHint = `\n(${await getUserName(bugReportBy)} marked this message :bug: as a bug report for you. Take it in as a report: you MUST reply in its thread. A reaction approves no merge or release.)`;
+  } else if (isMention) {
     smartHint = '\n(You were directly @mentioned — you MUST reply. Do not respond with [SKIP].)';
   } else if (isSmartNoMention) {
     smartHint = '\n(No @mention. Read the message and decide: reply only if you can genuinely help, otherwise reply with exactly [SKIP].)';
@@ -521,8 +573,8 @@ async function handleGroupMessage(event, isMention = false) {
 
   const eventKey = event.client_msg_id || `${event.channel}-${event.ts}`;
   await sendToAgent('slack', endpoint, c4Message, eventKey, {
-    hasTypingIndicator: isMention, isMention,
-  });
+    hasTypingIndicator: isMention, isMention: route === 'mention',
+  }, { once: Boolean(bugReportBy) });
 }
 
 // ── C4 Integration ──
@@ -541,13 +593,18 @@ function completeTyping(endpoint) {
 
 // Hand one formatted message to C4, or to the external receiver when one is
 // configured. `isMention` decides whether a rejection is told to the user.
-async function sendToAgent(source, endpoint, content, eventKey, { hasTypingIndicator = false, isMention = false } = {}) {
+// `once`: a claimed report. Its receipt is already written, so nothing hands it
+// over again; the log says so when Core did not take it.
+async function sendToAgent(source, endpoint, content, eventKey, { hasTypingIndicator = false, isMention = false } = {}, { once = false } = {}) {
   if (!receiverSettings) {
     const { channel, msg: ts, thread: threadTs, type: messageType } = parseEndpoint(endpoint);
-    await sendToC4({
+    const { outcome, exit } = await sendToC4({
       msgId: `${channel}-${ts}`, source, endpoint, content,
       channel, ts, threadTs, hasTypingIndicator, isMention, messageType,
     });
+    if (once && outcome !== 'sent' && outcome !== 'stored') {
+      console.warn(`[slack] A claimed report may not have reached the agent (exit ${exit ?? 'unknown'}); it is not sent again. An explicit mention hands it over.`);
+    }
     return;
   }
 

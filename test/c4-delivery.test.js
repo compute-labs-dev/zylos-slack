@@ -572,7 +572,7 @@ describe('index.js wiring (source checks)', () => {
     assert.match(src, /onRejected: createRejectHandler\(\{\n\s+clearTypingIndicator: clearFailedTypingIndicator,\n\s+postNotice: sendRejectNotice,\n\s+\}\),/);
     // The group handler passes isMention (app_mention, or isBotMentioned on the text).
     const group = src.slice(src.indexOf('async function handleGroupMessage('), src.indexOf('// ── C4 Integration'));
-    assert.match(group, /hasTypingIndicator: isMention, isMention,/);
+    assert.match(group, /hasTypingIndicator: isMention, isMention: route === 'mention',/);
     assert.match(src, /handleGroupMessage\(event, isBotMentioned\(event\.text, getBotUserId\(\)\)\)/);
     assert.match(src, /handleGroupMessage\(event, true\)/);
     const notice = src.slice(src.indexOf('async function sendRejectNotice('));
