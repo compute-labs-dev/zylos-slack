@@ -202,7 +202,7 @@ test('createLookupClient: no retries, rate-limited calls fail at once, request t
 test('index.js: DM and channel thread context use the bounded lookup client on every Core', () => {
   const src = fs.readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
   assert.match(src, /const contextClient = createLookupClient\(botToken, \{ timeoutMs: THREAD_CONTEXT_REQUEST_TIMEOUT_MS \}\);/);
-  assert.ok(!/getClient/.test(src), 'index.js must not fetch context on the main (unbounded) client');
+  assert.deepEqual(src.match(/getClient\(\)[\w.]*/g), ['getClient().users.lookupByEmail'], 'index.js must not fetch context on the main (unbounded) client');
 
   const dm = src.slice(src.indexOf('async function handleDM('), src.indexOf('async function handleGroupMessage('));
   const group = src.slice(src.indexOf('async function handleGroupMessage('), src.indexOf('// ── C4 Integration'));

@@ -136,7 +136,6 @@ test('an explicit mention still reaches the agent after a :bug: report', async (
 test('a claimed report gets exactly one C4 attempt when its answer is lost; an ordinary mention is not resent either but its sender is told', async () => {
   const reported = harness({ realC4: true });
   await reported.react(WARREN);
-
   assert.equal(reported.execs.length, 1);
   assert.ok(reported.execs[0].includes('Onboarding will not let people delete'), 'the command carries the report text');
   assert.deepEqual(reported.logs.filter(line => /may not have reached the agent/.test(line)),
