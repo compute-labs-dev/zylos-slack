@@ -13,7 +13,7 @@ import {
 } from './lib/client.js';
 import { bugReportKey, classifyGroupMessage, isBugReaction, rootHandoffKey } from './lib/group-routing.js';
 import {
-  addReaction, removeReaction, downloadFile, getUserName,
+  addReaction, removeReaction, downloadFile, getUserName as lookupUserName,
   fetchThread as readThread, sendLongMessage, sendText, slackMessageText,
   slackThreadContextMessages,
 } from './lib/message.js';
@@ -33,6 +33,7 @@ import { THREAD_CONTEXT_DEADLINE_MS, THREAD_CONTEXT_REQUEST_TIMEOUT_MS } from '.
 import { withTimeout } from './lib/timeout.js';
 import { MessageDeduplicator } from './lib/dedup.js';
 import { describeMessageFiles, getMediaLimits } from './lib/files.js';
+import { escapeRawText } from './lib/current-message-text.js';
 import {
   REVIEW_FINDING_ACTION_IDS,
   canUseReviewFindingAction,
@@ -323,6 +324,14 @@ function describeFiles(files) {
   });
 }
 
+// ── Names ──
+
+// Names go into the agent's text (sender line, context, hints), so they are
+// escaped where they are read.
+async function getUserName(userId) {
+  return escapeRawText(await lookupUserName(userId));
+}
+
 // ── Thread Context ──
 
 // Read a thread. `bounded` is for optional context read before delivery: the
@@ -373,7 +382,7 @@ async function handleDM(event) {
 
   // Owner auto-binding
   if (ownerUnbound) {
-    config.owner = { bound: true, user_id: userId, name: userName };
+    config.owner = { bound: true, user_id: userId, name: await lookupUserName(userId) };
     saveConfig(config);
     console.log(`[slack] Owner bound: ${userName} (${userId})`);
   }
@@ -381,7 +390,7 @@ async function handleDM(event) {
   // Build message content: file labels, then text
   let { content, fileLine } = await describeFiles(event.files);
 
-  // Text content
+  // Slack already escapes user text in event.text.
   if (text) content += text;
   if (!content.trim()) {
     await removeReaction(event.channel, event.ts, 'hourglass_flowing_sand');
@@ -534,11 +543,11 @@ async function handleGroupMessage(event, isMention = false, { bugReportBy = null
   const userName = widgetReporter ? `${await getUserName(userId)} (widget report)` : await getUserName(userId);
 
   // Build message content: file labels, then text. An observed message only
-  // names its files; nothing is downloaded.
+  // names its files; nothing is downloaded. describeFiles escapes its labels.
   let content = '';
   let fileLine = '';
   if (event.files?.length > 0) {
-    if (isObserveOnly) content = event.files.map(file => `[file: ${file.name || file.title || file.id || 'file'}]\n`).join('');
+    if (isObserveOnly) content = event.files.map(file => `[file: ${(file.name || file.title || file.id || 'file').replace(/[<>]/g, '_')}]\n`).join('');
     else ({ content, fileLine } = await describeFiles(event.files));
   }
 

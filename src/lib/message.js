@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { getClient } from './client.js';
 import { DATA_DIR } from './config.js';
+import { escapeSlackMarkupText } from './current-message-text.js';
 import { discardBody, getMediaLimits, readBodyWithinLimit } from './files.js';
 
 const MEDIA_DIR = path.join(DATA_DIR, 'media');
@@ -264,8 +265,13 @@ function slackBlockText(block) {
  * Return the human-readable identity of a Slack message. Block Kit attachment
  * messages can have an empty top-level `text`, so thread consumers must fall
  * back to attachment fallback/blocks instead of losing the parent finding.
+ * Escaped for the agent's text; Slack mentions and links are kept.
  */
 export function slackMessageText(message = {}) {
+  return escapeSlackMarkupText(rawSlackMessageText(message));
+}
+
+function rawSlackMessageText(message) {
   const topLevel = String(message.text || '').trim();
   if (topLevel) return topLevel;
 

@@ -1,3 +1,5 @@
+import { escapeSlackMarkupText } from './current-message-text.js';
+
 // A "New bug report" the in-product feedback widget posts (FIX-3c). The
 // widget's server writes the heading, severity and the signed-in submitter's
 // email before any text the submitter typed, so only those fixed positions are
@@ -37,8 +39,12 @@ export function widgetBugReportEmail({ config, event }) {
 /** The report as the agent, the channel log and the history read it, with the
  * From email replaced by the resolved reporter's mention. Without a screenshot
  * the top-level text is only the title, so the blocks' text is used. Page and
- * Role stay as posted. */
+ * Role stay as posted. The submitter's text is escaped like other Slack text. */
 export function widgetReportText(event, reporterId) {
+  return escapeSlackMarkupText(rawWidgetReportText(event, reporterId));
+}
+
+function rawWidgetReportText(event, reporterId) {
   const from = `<@${reporterId}>`;
   const blocks = Array.isArray(event.blocks) ? event.blocks : [];
   if (blocks[0]?.type !== 'header') {
