@@ -3,12 +3,13 @@ import { isBotMentioned as isExplicitMention } from './mentions.js';
 
 export { isExplicitMention };
 
-// Channel modes: upstream's default-mode values plus the per-channel `observe`.
-export const GROUP_MODES = [...GROUP_MODE_VALUES, 'observe'];
+// Channel modes: upstream's default-mode values plus the per-channel `observe`
+// and `task`.
+export const GROUP_MODES = [...GROUP_MODE_VALUES, 'observe', 'task'];
 
 // Group admission applies to every sender. Owner authority for DMs and
 // workflow actions does not grant access to another agent's conversations.
-export function classifyGroupMessage({ config, event, botUserId }) {
+export function classifyGroupMessage({ config, event, botUserId, isTaskThread = () => false }) {
   const policy = config.groupPolicy || GROUP_POLICY.ALLOWLIST;
   if (![GROUP_POLICY.OPEN, GROUP_POLICY.ALLOWLIST].includes(policy)) return 'ignore';
   const group = config.groups?.[event.channel];
@@ -24,6 +25,10 @@ export function classifyGroupMessage({ config, event, botUserId }) {
   if (!Array.isArray(peers)) return 'ignore';
   if (!isMention && peers.some(id => isExplicitMention(event.text, id))) return 'ignore';
   if (isMention) return 'mention';
+  // task: besides mentions, only replies in a thread this bot registered.
+  if (mode === 'task') {
+    return event.thread_ts && isTaskThread(event.channel, event.thread_ts) ? 'task-thread' : 'ignore';
+  }
   // observe: record the message as context for a later mention, never dispatch it.
   return mode === GROUP_MODE.SMART || mode === 'observe' ? mode : 'ignore';
 }

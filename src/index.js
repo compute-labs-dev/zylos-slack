@@ -18,6 +18,7 @@ import {
   slackThreadContextMessages,
 } from './lib/message.js';
 import { claimEvent, pruneEvents } from './lib/dedup-store.js';
+import { isActiveTaskThread, pruneTaskThreads } from './lib/task-thread-store.js';
 import { isCurrentFullMember, widgetBugReportEmail, widgetReportText } from './lib/widget-report.js';
 import {
   ReceiverQueue, receiverDeliveryTarget, receiverSettingsFromEnv, runReceiver,
@@ -58,6 +59,9 @@ const RECEIVER_DEDUP_DIR = path.join(DATA_DIR, 'receiver-dedup');
 // One content-free receipt per top-level message an observe channel handed to
 // the agent (mention or :bug:), kept so a :bug: report starts at most once.
 const HANDOFF_DIR = path.join(DATA_DIR, 'root-handoffs');
+// Content-free records of the threads scripts/codex-monitor-send.js started;
+// in a `task` channel a reply there reaches the agent without a mention.
+const TASK_THREADS_DIR = path.join(DATA_DIR, 'task-threads');
 const REVIEW_FINDING_WORKFLOW_BIN = resolveReviewFindingWorkflowBin();
 const REVIEW_FINDING_WORKFLOW_COMMAND = process.env.REVIEW_FINDING_WORKFLOW_COMMAND
   || 'computelabs-agent-workflow';
@@ -126,6 +130,7 @@ const contextClient = createLookupClient(botToken, { timeoutMs: THREAD_CONTEXT_R
 
 // Ensure directories exist
 [LOGS_DIR, MEDIA_DIR, TYPING_DIR, REVIEW_FINDING_ACTION_DIR].forEach(dir => fs.mkdirSync(dir, { recursive: true }));
+pruneTaskThreads(TASK_THREADS_DIR);
 if (receiverSettings) {
   fs.mkdirSync(RECEIVER_DEDUP_DIR, { recursive: true, mode: 0o700 });
   fs.chmodSync(RECEIVER_DEDUP_DIR, 0o700);
@@ -235,6 +240,8 @@ async function main() {
     const pruneTimer = setInterval(() => pruneEvents(RECEIVER_DEDUP_DIR), 60 * 60 * 1000);
     pruneTimer.unref?.();
   }
+
+  setInterval(() => pruneTaskThreads(TASK_THREADS_DIR), 60 * 60 * 1000).unref();
 
   // Typing indicator check (every 2s)
   setInterval(checkTypingDone, 2000);
@@ -509,7 +516,10 @@ async function handleGroupMessage(event, isMention = false, { bugReportBy = null
   const channelId = event.channel;
   const userId = event.user;
   // A widget report's sender is the widget bot; its route is the reporter's.
-  const route = classifyGroupMessage({ config, event: widgetReporter ? { ...event, user: widgetReporter } : event, botUserId: getBotUserId() });
+  const route = classifyGroupMessage({
+    config, event: widgetReporter ? { ...event, user: widgetReporter } : event, botUserId: getBotUserId(),
+    isTaskThread: (channel, threadTs) => isActiveTaskThread(TASK_THREADS_DIR, channel, threadTs),
+  });
   if (route === 'ignore') return;
   // A :bug: or widget report wakes the agent for a message observe mode only
   // recorded; a human message that @mentioned the agent has already reached it
@@ -622,6 +632,8 @@ async function handleGroupMessage(event, isMention = false, { bugReportBy = null
     smartHint = '\n(You were directly @mentioned — you MUST reply. Do not respond with [SKIP].)';
   } else if (isSmartNoMention) {
     smartHint = '\n(No @mention. Read the message and decide: reply only if you can genuinely help, otherwise reply with exactly [SKIP].)';
+  } else if (route === 'task-thread') {
+    smartHint = '\n(This is a reply in an active task thread this bot started. Reply to an ask, blocker, correction, or decision; return exactly [SKIP] for acknowledgements or unrelated chatter.)';
   }
   if (event.thread_ts) {
     smartHint += `\n(This reply belongs to Slack thread ${event.thread_ts}. The supplied thread context is authoritative for this response. Never fill missing context from another active task, PR, worktree, or session. If the thread does not identify one task or issue clearly, ask for its link instead of inferring.)`;

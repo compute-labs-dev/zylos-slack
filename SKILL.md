@@ -119,8 +119,8 @@ node ~/zylos/.claude/skills/slack/src/admin.js <command> [args]
 | `add-dm-allow <user_id>` | Add user to DM allowlist |
 | `remove-dm-allow <user_id>` | Remove from DM allowlist |
 | `list-groups` | List configured channels |
-| `add-group <channel_id> <name> [mode]` | Add channel (mode: mention\|smart\|observe) |
-| `set-group-mode <channel_id> <mode>` | Change one channel's mode (mention\|smart\|observe) |
+| `add-group <channel_id> <name> [mode]` | Add channel (mode: mention\|smart\|observe\|task) |
+| `set-group-mode <channel_id> <mode>` | Change one channel's mode (mention\|smart\|observe\|task) |
 | `remove-group <channel_id>` | Remove channel |
 | `set-group-policy <disabled\|allowlist\|open>` | Set channel access policy |
 | `set-group-mode <mention\|smart>` | Set the default mode for channels without their own |

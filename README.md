@@ -12,8 +12,9 @@ Slack communication channel for [Zylos](https://github.com/zylos-ai).
 - File/image upload and download
 - Access control (DM policy + per-channel allowlists)
 - Channel modes: `mention` (explicit @mentions only), `smart` (every allowed
-  message wakes the agent) and `observe` (every allowed message is kept as
-  context; only explicit @mentions wake the agent)
+  message wakes the agent), `observe` (every allowed message is kept as
+  context; only explicit @mentions wake the agent) and `task` (@mentions, plus
+  replies in threads the bot started with `scripts/codex-monitor-send.js`)
 - Markdown formatting via Slack blocks
 - Typing indicators
 - Admin CLI for runtime configuration
@@ -96,10 +97,9 @@ SLACK_RECEIVER_MAX_QUEUE=20
 SLACK_RECEIVER_FAILURE_MENTION=U0123456789
 ```
 
-The retired Compute Labs read-only Codex profile is kept as a disabled diagnostic
-reference in
+The Compute Labs read-only Codex profile uses `task` mode, so the team's replies in
+threads the bot started can resume bounded triage and no other conversation does. See
 [`examples/computelabs-codex-monitor`](examples/computelabs-codex-monitor/README.md).
-Do not deploy it as a background listener.
 
 ## Channel ownership
 
