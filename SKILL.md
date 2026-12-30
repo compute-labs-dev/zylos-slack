@@ -1,6 +1,6 @@
 ---
 name: slack
-version: 0.2.0
+version: 0.2.0-cl.1
 description: >
   Slack communication channel. Receives messages via Slack Events API
   (Socket Mode or webhook) and sends messages via Slack Web API.
@@ -92,6 +92,7 @@ in a content-free durable dedup store across reconnects.
   "groupPolicy": "allowlist",
   "groupMode": "mention",
   "groups": {},
+  "peerBotUserIds": [],
   "message": { "context_messages": 10, "useMarkdown": true },
   "media": { "max_download_size_mb": 50, "download_timeout_seconds": 30 }
 }
@@ -119,10 +120,10 @@ node ~/zylos/.claude/skills/slack/src/admin.js <command> [args]
 | `remove-dm-allow <user_id>` | Remove from DM allowlist |
 | `list-groups` | List configured channels |
 | `add-group <channel_id> <name> [mode]` | Add channel (mode: mention\|smart\|observe) |
-| `set-group-mode <channel_id> <mode>` | Change channel mode (mention\|smart\|observe) |
+| `set-group-mode <channel_id> <mode>` | Change one channel's mode (mention\|smart\|observe) |
 | `remove-group <channel_id>` | Remove channel |
 | `set-group-policy <disabled\|allowlist\|open>` | Set channel access policy |
-| `set-group-mode <mention\|smart>` | Set the default channel trigger mode |
+| `set-group-mode <mention\|smart>` | Set the default mode for channels without their own |
 | `set-markdown <on\|off>` | Toggle markdown formatting |
 | `help` | Show all commands |
 
@@ -182,13 +183,12 @@ Core adds the `slack:` namespace (e.g. `slack:dm-D0123ABCDE`).
 - Every channel message inside a thread gets its own thread group. The bot
   answers a top-level channel message in a new thread, so the user's next
   message in that thread lands in the thread group, not the channel group. To
-  keep the context, a channel thread message carries a `<thread-context>` block
+  keep the context, a channel thread message carries a `<group-context>` block
   with the thread's root message and the most recent earlier replies (from
   `conversations.replies`, at most 1000 messages read from the oldest end; the
   in-memory channel history is the fallback when that call fails or takes over
-  5s). Only a multi-session Core gets it; an older Core gets the same
-  in-memory `<group-context>` as before. Threads inside a DM are not split: one
-  group per DM.
+  5s). This fork sends it on every Core, single-session included. Threads
+  inside a DM are not split: one group per DM.
 - The message `ts` (`msg:`) never affects the group.
 - Ids are used verbatim, never truncated or hashed. On a multi-session Core, an
   endpoint that cannot be mapped (no or unknown `type:`, unexpected characters,
@@ -198,12 +198,10 @@ Core adds the `slack:` namespace (e.g. `slack:dm-D0123ABCDE`).
   endpoint is sent exactly as before.
 - The group is passed only if the installed Core lists `--session-group` in
   `c4-receive-options.json` (re-read on every message, so no restart is needed
-  after a Core upgrade). Older Cores receive the same arguments as before,
-  including the message content (no channel thread fetch), with two
-  exceptions: a DM thread message is sent without its `<thread-context>` block
-  when the Slack fetch fails, is rate-limited or takes over 5s; and
-  c4-receive is run with the current Node binary (`process.execPath`) instead
-  of `node` from `PATH`.
+  after a Core upgrade); older Cores receive the other arguments unchanged. A
+  DM thread message is sent without its `<thread-context>` block when the Slack
+  fetch fails, is rate-limited or takes over 5s. c4-receive is run with the
+  current Node binary (`process.execPath`) instead of `node` from `PATH`.
 - If Core rejects a message, Core's raw text goes only to the component log.
   For a DM, or a channel / private channel / group DM message that @-mentions
   the bot, the user gets, in the message's thread, "Sorry, I couldn't take
