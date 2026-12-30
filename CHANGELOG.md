@@ -28,7 +28,8 @@ kept; the fork's own history is below.
 - A message whose `c4-receive` call timed out or crashed is no longer sent a
   second time (it could arrive twice). In a DM or after an @mention the bot
   says so in the thread; only a `c4-receive` that never started is retried.
-- Thread context is read with a 3s request and 5s total limit and no retries.
+- Thread context is read with a 3s limit per request and 5s per try, at most twice
+  (once when Slack limits the rate), and no longer includes replies written after the current message.
   On failure a channel message falls back to the in-memory history, and a DM
   goes without context.
 - File downloads stop at 50 MB and 30 seconds (`media` in config.json).

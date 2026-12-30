@@ -4,6 +4,7 @@ import { getClient } from './client.js';
 import { DATA_DIR } from './config.js';
 import { escapeSlackMarkupText } from './current-message-text.js';
 import { discardBody, getMediaLimits, readBodyWithinLimit } from './files.js';
+import { compareSlackTs } from './thread-context.js';
 
 const MEDIA_DIR = path.join(DATA_DIR, 'media');
 
@@ -214,11 +215,13 @@ const THREAD_MAX_PAGES = 5;
  * @param {object} [opts]
  * @param {boolean} [opts.includeParent] - keep the parent as the first item
  * @param {number} [opts.maxPages]
+ * @param {string} [opts.before] - leave out replies from this ts on
  * @param {object} [opts.client] - WebClient to use (default: the main client)
  */
 export async function fetchThread(channel, threadTs, limit = 10, {
   includeParent = false,
   maxPages = THREAD_MAX_PAGES,
+  before,
   client = getClient(),
 } = {}) {
   const keep = Math.max(1, Number.parseInt(limit, 10) || 1);
@@ -234,7 +237,7 @@ export async function fetchThread(channel, threadTs, limit = 10, {
     for (const message of res.messages || []) {
       // Slack may repeat the parent at the top of every page.
       if (message.ts === threadTs) parent ??= message;
-      else replies.push(message);
+      else if (!before || compareSlackTs(message.ts, before) < 0) replies.push(message);
     }
     if (replies.length > keep) replies = replies.slice(-keep);
     cursor = res.response_metadata?.next_cursor || '';

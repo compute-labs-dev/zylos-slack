@@ -455,6 +455,17 @@ describe('delivery, rejection and retry handling', () => {
     assert.equal(r.calls.length, 0);
   });
 
+  test('a message over the argument limit: execFile throws, the sender is told', async () => {
+    const notices = [];
+    const result = await createC4MessageSender({
+      scriptPath: '/c4-receive.js', wait: async () => {}, logger: silentLogger(),
+      execFileImpl: () => { throw Object.assign(new Error('spawn E2BIG'), { code: 'E2BIG', syscall: 'spawn' }); },
+      onRejected: (record, notice) => notices.push(notice),
+    })({ msgId: 'C1-1', source: 'slack', endpoint: THREAD_EP, content: 'long' });
+    assert.equal(result.outcome, 'failed');
+    assert.deepEqual(notices, [MAYBE_LOST]);
+  });
+
   test('spawn failure then structured rejection: handled like the first attempt', async () => {
     writeOptions(SG);
     script(reject('SESSION_GROUP_INVALID', []));

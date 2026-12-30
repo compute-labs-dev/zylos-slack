@@ -69,6 +69,8 @@ test('fetchThread pages through long threads and keeps the parent plus the newes
   assert.deepEqual(requests.map(r => [r.ts, r.limit, r.cursor]), [['100.000', 200, undefined], ['100.000', 200, 'page2']]);
   assert.deepEqual(context, ['Issue #783 release thread', ...replies.slice(20, 29).map(r => r.text)]);
   assert.equal((await fetchThread('C1', parent.ts, 3)).map(m => m.text).join(','), 'reply 28,reply 29,reply 30');
+  // What was said after the current message is not its context.
+  assert.equal((await fetchThread('C1', parent.ts, 3, { before: '120.000' })).map(m => m.text).join(','), 'reply 17,reply 18,reply 19');
 });
 
 test('fetchThread stops at the page bound and keeps the newest replies it read', async () => {

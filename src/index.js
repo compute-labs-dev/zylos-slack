@@ -336,14 +336,21 @@ async function getUserName(userId) {
 
 // Read a thread. `bounded` is for optional context read before delivery: the
 // lookup client (no retries, short timeout) and an overall deadline that also
-// covers the participants' names, which getUserName caches for the caller.
+// covers the participants' names, returned as `name`.
+const NAME_LOOKUP_TIMEOUT_MS = 2000;
 async function fetchThread(channel, threadTs, limit, { bounded = false, ...options } = {}) {
   if (!bounded) return readThread(channel, threadTs, limit, options);
-  return withTimeout((async () => {
+  const read = () => withTimeout((async () => {
     const replies = await readThread(channel, threadTs, limit, { ...options, client: contextClient });
-    await Promise.all([...new Set(replies.map(r => r.user).filter(Boolean))].map(id => getUserName(id)));
-    return replies;
+    const names = new Map(await Promise.all([...new Set(replies.map(r => r.user).filter(Boolean))]
+      .map(async id => [id, await withTimeout(getUserName(id), NAME_LOOKUP_TIMEOUT_MS, 'user name').catch(() => id)])));
+    return replies.map(r => ({ ...r, name: names.get(r.user) ?? 'bot' }));
   })(), THREAD_CONTEXT_DEADLINE_MS, 'thread context');
+  // Without the thread's parent the agent answers blind, so one failure is not final.
+  try { return await read(); } catch (error) {
+    if (error?.code === 'slack_webapi_rate_limited_error') throw error;
+    return read();
+  }
 }
 
 // ── DM Handler ──
@@ -402,12 +409,11 @@ async function handleDM(event) {
   if (event.thread_ts && event.thread_ts !== event.ts) {
     try {
       const replies = await fetchThread(event.channel, event.thread_ts, 6, {
-        includeParent: true, bounded: true,
+        includeParent: true, bounded: true, before: event.ts,
       });
       const lines = [];
       for (const r of slackThreadContextMessages(replies, event.ts, 5)) {
-        const rName = r.user ? await getUserName(r.user) : 'bot';
-        lines.push(`${rName}: ${slackMessageText(r) || '(empty message)'}`);
+        lines.push(`${r.name}: ${slackMessageText(r) || '(empty message)'}`);
       }
       if (lines.length > 0) {
         threadContext = `<thread-context>\n${lines.join('\n')}\n</thread-context>\n\n`;
@@ -581,11 +587,12 @@ async function handleGroupMessage(event, isMention = false, { bugReportBy = null
     try {
       const replies = await fetchThread(event.channel, event.thread_ts, contextLimit + 1, {
         includeParent: true, bounded: true,
+        // A :bug: on the thread's own first message takes in the replies below it.
+        before: event.ts === event.thread_ts ? undefined : event.ts,
       });
       const resolved = [];
       for (const reply of slackThreadContextMessages(replies, event.ts, contextLimit)) {
-        const from = reply.user ? await getUserName(reply.user) : 'bot';
-        resolved.push({ from, text: slackMessageText(reply) || '(empty message)', ts: reply.ts });
+        resolved.push({ from: reply.name, text: slackMessageText(reply) || '(empty message)', ts: reply.ts });
       }
       contextMsgs = resolved;
     } catch (error) {

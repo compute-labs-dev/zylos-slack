@@ -193,8 +193,11 @@ export function createC4MessageSender({
   logger = console,
 } = {}) {
   const invoke = (file, args) => new Promise(resolve => {
-    execFileImpl(file, args, { encoding: 'utf8', timeout: timeoutMs },
-      (error, stdout) => resolve({ error, stdout }));
+    // A message over the system's argument limit makes execFile throw (E2BIG).
+    try {
+      execFileImpl(file, args, { encoding: 'utf8', timeout: timeoutMs },
+        (error, stdout) => resolve({ error, stdout }));
+    } catch (error) { resolve({ error }); }
   });
 
   return async record => {

@@ -244,6 +244,6 @@ test('index.js: DM and channel thread context use the bounded lookup client on e
     assert.match(handler, /await fetchThread\(event\.channel, event\.thread_ts, [^)]*bounded: true/);
   }
   const helper = src.slice(src.indexOf('async function fetchThread('), src.indexOf('// ── DM Handler'));
-  assert.match(helper, /return withTimeout\(\(async \(\) => \{\n\s+const replies = await readThread\([^)]*client: contextClient \}\);/);
+  assert.match(helper, /const read = \(\) => withTimeout\(\(async \(\) => \{\n\s+const replies = await readThread\([^)]*client: contextClient \}\);/);
   assert.match(helper, /\}\)\(\), THREAD_CONTEXT_DEADLINE_MS, 'thread context'\);/);
 });

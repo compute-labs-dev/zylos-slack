@@ -200,7 +200,7 @@ Core adds the `slack:` namespace (e.g. `slack:dm-D0123ABCDE`).
   `c4-receive-options.json` (re-read on every message, so no restart is needed
   after a Core upgrade); older Cores receive the other arguments unchanged. A
   DM thread message is sent without its `<thread-context>` block when the Slack
-  fetch fails, is rate-limited or takes over 5s. c4-receive is run with the
+  fetch fails twice (5s each) or is rate-limited. c4-receive is run with the
   current Node binary (`process.execPath`) instead of `node` from `PATH`.
 - If Core rejects a message, Core's raw text goes only to the component log.
   For a DM, or a channel / private channel / group DM message that @-mentions
