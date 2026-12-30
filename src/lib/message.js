@@ -59,12 +59,16 @@ export async function sendMarkdown(channel, markdown, opts = {}) {
  * Slack limit: ~4000 chars for text, 3000 for mrkdwn blocks.
  * @param {string} channel - Channel ID
  * @param {string} text - Full message text
- * @param {object} opts - { thread_ts, useMarkdown }
+ * @param {object} opts - { thread_ts, useMarkdown, alwaysBlocks, onFirst }; alwaysBlocks
+ *   sends every markdown chunk as an mrkdwn block, not only those that need one;
+ *   onFirst gets the first chunk's response before the next one is sent
+ * @returns {object} Slack API response of the first chunk
  */
 export async function sendLongMessage(channel, text, opts = {}) {
   const maxLen = opts.useMarkdown ? 2800 : 3800;
   const chunks = splitMessage(text, maxLen);
   let lastTs = opts.thread_ts;
+  let first = null;
 
   for (let i = 0; i < chunks.length; i++) {
     const chunk = chunks[i];
@@ -72,10 +76,15 @@ export async function sendLongMessage(channel, text, opts = {}) {
     if (lastTs) sendOpts.thread_ts = lastTs;
 
     let res;
-    if (opts.useMarkdown && hasMarkdown(chunk)) {
+    if (opts.useMarkdown && (opts.alwaysBlocks || hasMarkdown(chunk))) {
       res = await sendMarkdown(channel, chunk, sendOpts);
     } else {
       res = await sendText(channel, chunk, sendOpts);
+    }
+
+    if (!first) {
+      first = res;
+      opts.onFirst?.(res);
     }
 
     // For DMs, use the first message's ts as thread for subsequent chunks
@@ -83,6 +92,7 @@ export async function sendLongMessage(channel, text, opts = {}) {
       lastTs = res.ts;
     }
   }
+  return first;
 }
 
 /**

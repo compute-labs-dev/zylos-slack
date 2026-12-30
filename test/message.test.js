@@ -92,3 +92,24 @@ test('fetchThread stops at the page bound and keeps the newest replies it read',
     console.warn = warn;
   }
 });
+
+test('sendLongMessage returns the first response and uses blocks for plain text only when asked', async () => {
+  const { initClient } = await import('../src/lib/client.js');
+  const { sendLongMessage } = await import('../src/lib/message.js');
+  const calls = [];
+  initClient('xoxb-test-not-a-token').chat.postMessage = async params => {
+    calls.push(params);
+    return { ok: true, ts: `1786645936.43178${calls.length}` };
+  };
+
+  const text = '*Formatted title*\n\nBody text';
+  await sendLongMessage('C1', text, { useMarkdown: true });
+  assert.equal(calls[0].blocks, undefined);
+
+  const first = await sendLongMessage('C1', `${text}\n${'x'.repeat(4000)}`, { useMarkdown: true, alwaysBlocks: true });
+  assert.equal(first.ts, '1786645936.431782');
+  assert.equal(calls.length, 3);
+  assert.equal(calls[1].blocks[0].text.type, 'mrkdwn');
+  assert.equal(calls[1].thread_ts, undefined);
+  assert.equal(calls[2].thread_ts, first.ts);
+});

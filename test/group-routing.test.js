@@ -34,12 +34,13 @@ const end = source.indexOf('// ── C4 Integration', start);
 assert.ok(start >= 0 && end > start);
 const handlerSource = source.slice(start, end);
 
-function harness(config, botUserId) {
+function harness(config, botUserId, taskThreads = []) {
   const calls = [];
   const deliveries = [];
   const context = {
     config, classifyGroupMessage, getBotUserId: () => botUserId,
-    chatHistories: new Map(), console,
+    chatHistories: new Map(), console, TASK_THREADS_DIR: '/fake/task-threads',
+    isActiveTaskThread: (_dir, channel, ts) => taskThreads.includes(`${channel}|${ts}`),
     addReaction: async () => calls.push('reaction'),
     removeReaction: async () => calls.push('removeReaction'),
     trackTyping: () => calls.push('typing'),
@@ -172,4 +173,59 @@ test('observe mode ignores a disallowed sender entirely', async () => {
   await h.handle({ ...topLevel, ts: '2.0', text: '<@' + SWE + '> answer me' }, true);
   assert.deepEqual(h.calls, []);
   assert.equal(h.deliveries.length, 0);
+});
+
+const TASKS = 'C0BNXPB86RW';
+const taskConfig = {
+  ...sweConfig,
+  owner: { bound: true, user_id: AX },
+  groups: { [TASKS]: { mode: 'task', allowFrom: [AX], name: 'eng-ax-codex' } },
+};
+const registered = [`${TASKS}|${threadTs}`];
+
+test('task mode dispatches a reply in a registered thread with its context', async () => {
+  const h = harness(taskConfig, SWE, registered);
+  await h.handle({ ...event, channel: TASKS, text: 'is this safe to merge?' });
+  assert.equal(h.deliveries.length, 1);
+  assert.match(h.deliveries[0][2], /Issue #531/);
+  assert.match(h.deliveries[0][2], /active task thread this bot started/);
+  assert.doesNotMatch(h.deliveries[0][2], /you MUST reply/);
+  assert.ok(!h.calls.includes('reaction'));
+});
+
+test('task mode ignores top-level messages, other threads and a record of another channel', async () => {
+  for (const [message, threads] of [
+    [{ thread_ts: undefined }, registered],
+    [{ thread_ts: '1788534999.000001' }, registered],
+    [{}, [`${FEEDBACK}|${threadTs}`]],
+    [{}, []],
+  ]) {
+    const h = harness(taskConfig, SWE, threads);
+    await h.handle({ ...event, channel: TASKS, ...message });
+    assert.deepEqual(h.calls, [], 'no lookup, reaction, history or dispatch, not even for the owner');
+  }
+});
+
+test('task mode keeps the sender allowlist and the peer-bot rule inside a registered thread', async () => {
+  for (const message of [{ user: 'UOTHER' }, { text: '<@' + REVIEWER + '> please verify' }]) {
+    const h = harness(taskConfig, SWE, registered);
+    await h.handle({ ...event, channel: TASKS, ...message });
+    assert.deepEqual(h.calls, []);
+  }
+});
+
+test('task mode dispatches an explicit mention anywhere in the channel', async () => {
+  const h = harness(taskConfig, SWE);
+  await h.handle({ ...event, channel: TASKS, thread_ts: undefined, text: '<@' + SWE + '> status?' }, true);
+  assert.equal(h.deliveries.length, 1);
+  assert.match(h.deliveries[0][2], /you MUST reply/);
+});
+
+test('a registered thread changes nothing in the other modes', () => {
+  for (const [mode, expected] of [['mention', 'ignore'], ['smart', 'smart'], ['observe', 'observe']]) {
+    const config = { ...taskConfig, groups: { [TASKS]: { mode, allowFrom: [AX] } } };
+    assert.equal(classifyGroupMessage({
+      config, event: { ...event, channel: TASKS }, botUserId: SWE, isTaskThread: () => true,
+    }), expected);
+  }
 });

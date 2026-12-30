@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Add the per-channel `task` mode: explicit bot mentions, and replies of allowed
+  senders inside an unexpired thread the bot registered, reach the agent. Every
+  other message is dropped before any lookup or model call.
+- Add `scripts/codex-monitor-send.js`, which posts as the bot and records the new
+  thread without its content (30 days by default, 90 at most), and
+  `scripts/codex-monitor-adopt-thread.js`, which registers one named older thread
+  after checking its author.
+- Reactivate the Compute Labs Codex profile in `task` mode. `smart` stays forbidden
+  for it. The other modes and the Zylos agents' messages are unchanged.
+
 ## 0.2.0-cl.1 (2026-12-30)
 
 Compute Labs fork rebased onto upstream 0.2.0, plus upstream's escaping of
